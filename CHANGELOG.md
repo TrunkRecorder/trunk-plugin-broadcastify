@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.1]
+
+- Built with trunk-recorder-plugin 0.20.0, so it keeps working when a later recorder adds a kind of system,
+  a reason or a mode it doesn't know. Needs Trunk Recorder Pro newer than v0.5.3 (use 0.2.2
+  with v0.5.3 and earlier).
+
 ## [0.3.0]
 
 - **Calls Broadcastify turns away are counted as declined** (SDK 0.19.0). A call it answers
