@@ -179,7 +179,7 @@ fn answer(status: u16, retry_after: Option<&str>, text: &str) -> Result<String, 
         let said = || format!("Broadcastify: {message}");
         match code {
             0 if message.starts_with("http") => return Ok(message.to_string()),
-            // Broadcastify answered and turned it away, as it means to: the call is skipped, and it
+            // Broadcastify answered and turned it away, as it means to: the call is declined, and it
             // counts as answering.
             1 if m.starts_with("SKIPPED---ALREADY-RECEIVED") => return Err(Attempt::Declined(ALREADY_RECEIVED.into())),
             1 if m.starts_with("SKIP-UNIT-TO-UNIT") => return Err(Attempt::Declined(UNIT_TO_UNIT.into())),

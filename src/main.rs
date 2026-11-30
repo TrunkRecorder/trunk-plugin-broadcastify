@@ -14,7 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use trunk_recorder_plugin::health::Recorder;
 use trunk_recorder_plugin::{
-    Attempt, CallQueue, ConcludedCall, Host, Manifest, Plugin, QueueOptions, Setup, State, System, TalkgroupFilter, Talkgroups, Totals, format, topic,
+    Attempt, CallQueue, ConcludedCall, Host, Manifest, Plugin, QueueOptions, Setup, State, System, TalkgroupFilter, Talkgroups, Topic, Totals, format,
 };
 
 use upload::{Upload, Uploader};
@@ -117,7 +117,7 @@ impl Plugin for Broadcastify {
     fn manifest() -> Manifest {
         Manifest {
             name: "Broadcastify Calls".into(),
-            subscribe: vec![topic::CALL_CONCLUDED.into(), topic::TOTALS.into()],
+            subscribe: vec![Topic::CallConcluded, Topic::Totals],
             audio_formats: vec![format::M4A.into()],
             // Each read per system: a system can upload elsewhere, its own way. (Not the certificate
             // check: whether to trust a server is the recorder's decision, made once.)
@@ -255,7 +255,7 @@ impl Plugin for Broadcastify {
             if nodes.is_empty() {
                 return Attempt::Skip("none of the sites that heard it has a Broadcastify system".into());
             }
-            // (Tried again, a system that already has it says so, and it's skipped there.)
+            // (Tried again, a system that already has it says so, and it's declined there.)
             let attempts =
                 nodes.into_iter().map(|(system_id, api_key, site)| match t.uploader.upload(&Upload { system_id, api_key, alias, call, audio: m4a }) {
                     Ok(a) => a,
@@ -333,7 +333,7 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
     use trunk_recorder_plugin::testing::{self, MockServer, Request};
-    use trunk_recorder_plugin::{EXIT_CONFIG, HostMessage, Outcome, SiteInfo, SiteRef, SystemInfo};
+    use trunk_recorder_plugin::{EXIT_CONFIG, HostMessage, Outcome, SiteInfo, SiteRef, SystemInfo, SystemKind};
 
     /// Broadcastify as Trunk Recorder's uploader sees it: the metadata POST
     /// answers "0 <where to PUT the audio>" for key "good" and system 42.
@@ -417,7 +417,7 @@ mod tests {
         r.sort_by_key(|x| x.0.clone());
         assert_eq!(r[0].1, Outcome::Failed, "{r:?}");
         assert!(r[0].2.contains("REJECTED"), "{}", r[0].2);
-        assert_eq!(r[1].1, Outcome::Skipped);
+        assert_eq!(r[1].1, Outcome::Declined);
         assert!(r[1].2.contains("not monitored"));
         // Neither sent audio.
         assert!(server.requests().iter().all(|q| q.method == "POST"));
@@ -644,7 +644,7 @@ mod tests {
             short_name: "sys1".into(),
             site_name: name.into(),
             key: format!("sys/sys1/site/{name}"),
-            protocol: "p25".into(),
+            protocol: SystemKind::P25,
             control_channel_hz: Some(851_012_500),
             source: Some(0),
             ..Default::default()
@@ -787,7 +787,7 @@ mod tests {
     }
 
     fn system(index: u16, short_name: &str, config: Value) -> SystemInfo {
-        SystemInfo { index, short_name: short_name.into(), kind: "p25".into(), config, ..Default::default() }
+        SystemInfo { index, short_name: short_name.into(), kind: SystemKind::P25, config, ..Default::default() }
     }
 
     /// Broadcastify Calls has a system ID for each site: one uploading several is said, in the log
@@ -895,7 +895,7 @@ mod tests {
         h.systems.push(SystemInfo {
             index: 1,
             short_name: "sys2".into(),
-            kind: "p25".into(),
+            kind: SystemKind::P25,
             config: json!({ "apiKey": "good", "systemId": 42 }),
             settings: json!({ "server": format!("{}/call-upload", other.url()), "talkerAliases": false }),
             ..Default::default()
