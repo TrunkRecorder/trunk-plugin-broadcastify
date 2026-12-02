@@ -127,10 +127,10 @@ says so once and tries again less and less often, up to once an hour.
 
 Counts of what the recorder heard, not scores:
 
-- **For each system or site:** the identity its control channel broadcasts (WACN, System ID, RFSS,
-  site, NAC) and the control channel's frequency; the seconds spent decoding it, the messages
+- **For each system or site:** the identity its control channel broadcasts (P25: WACN, System ID, RFSS,
+  site, NAC; TETRA: network, colour code, location area) and the control channel's frequency; the seconds spent decoding it, the messages
   decoded and lost, its signal-to-noise ratio and phase error; the calls announced, how many were
-  recorded and why any weren't; the voice frames received and lost.
+  recorded and why any weren't; the voice frames received and lost (IMBE, AMBE, TETRA's ACELP).
 - **For each conventional channel:** its frequency and the name you gave it, the time it was heard
   and open, its levels, and its calls.
 - **For each radio (SDR) those use:** the name you gave it, its kind (`airspy`, `hackrf`, ...),

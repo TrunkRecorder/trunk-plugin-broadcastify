@@ -662,7 +662,7 @@ mod tests {
             since: 1000.0,
             series,
             sites: vec![site("north"), site("south")],
-            sources: vec![SourceScope { key: "src/800".into(), index: 0, name: "800".into(), driver: "airspy".into(), auto_tune: false }],
+            sources: vec![SourceScope { key: "src/800".into(), index: 0, name: "800".into(), driver: "airspy".into(), auto_tune: false, ..Default::default() }],
             ..Default::default()
         }
     }
@@ -788,6 +788,51 @@ mod tests {
 
     fn system(index: u16, short_name: &str, config: Value) -> SystemInfo {
         SystemInfo { index, short_name: short_name.into(), kind: SystemKind::P25, config, ..Default::default() }
+    }
+
+    /// A TETRA site's report carries what a P25 site's does (SDK 0.21.1): the share of its main
+    /// carrier decoded, time without sync, phase error, and its calls' ACELP voice frames.
+    #[test]
+    fn a_tetra_sites_report_is_whole() {
+        use trunk_recorder_plugin::{SiteScope, Total};
+        let make = |time: f64| {
+            let up = time - 1000.0;
+            let key = "sys/sys1/site/central";
+            let n = |v: f64| Total { sum: v, s: up, now: None };
+            let series = [
+                ("cc/locked", Total { sum: up, s: up, now: Some(1.0) }),
+                ("cc/good", n(up * 66.0)),
+                ("cc/bad", n(up)),
+                ("cc/airSym", n(up * 17_100.0)),
+                ("cc/syncLossSym", n(up * 3.4)),
+                ("cc/phaseErr", Total { sum: up * 6.1, s: up, now: Some(6.1) }),
+                ("calls/started", n(up / 60.0)),
+                ("calls/recorded", n(up / 60.0)),
+                ("voice/acelp/frames", n(up * 20.0)),
+                ("voice/acelp/bad", n(up / 10.0)),
+                ("voice/acelp/errors", n(up)),
+            ]
+            .into_iter()
+            .map(|(k, t)| (format!("{key}/{k}"), t))
+            .collect();
+            let site = SiteScope {
+                short_name: "sys1".into(),
+                site_name: "central".into(),
+                key: key.into(),
+                protocol: SystemKind::Tetra,
+                control_channel_hz: Some(858_562_500),
+                symbol_rate: Some(18_000),
+                ..Default::default()
+            };
+            Totals { time, since: 1000.0, series, sites: vec![site], ..Default::default() }
+        };
+        let r = health_run_with(json!({ "apiKey": "good", "systemId": 42 }), vec![], vec![], 1000.0, make);
+        let site = &r.reports.last().expect("a report")["sites"][0];
+        assert_eq!(site["protocol"], "tetra");
+        let cc = &site["cc"];
+        assert_eq!((cc["symbolRate"].as_u64(), cc["phaseErrDeg"].as_f64()), (Some(18_000), Some(6.1)), "{cc}");
+        assert!(cc["airSym"].as_u64().is_some_and(|a| a > 0) && cc["syncLossSym"].as_u64().is_some_and(|l| l > 0), "{cc}");
+        assert!(site["voice"]["acelp"]["frames"].as_u64().is_some_and(|f| f > 0), "{site}");
     }
 
     /// Broadcastify Calls has a system ID for each site: one uploading several is said, in the log
