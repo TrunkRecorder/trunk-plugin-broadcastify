@@ -6,6 +6,8 @@ what Trunk Recorder's built-in Broadcastify uploader does.
 
 ## What it needs
 
+- **Trunk Recorder Pro newer than v0.5.3.** This version is built on
+  trunk-recorder-plugin 0.19; for v0.5.3 and earlier, use broadcastify 0.2.2.
 - **A Broadcastify Calls node**, with an API key and a system ID for each
   system you upload. Broadcastify gives you these when it approves your node.
 - **An M4A encoder.** Broadcastify takes AAC audio, not WAV. On macOS one is
@@ -81,10 +83,10 @@ times.
 If Broadcastify can't be reached, the plugin tries the call again after 10
 seconds, 1 minute, 5 minutes and 15 minutes, and shows how many calls are
 waiting. Calls still waiting when recording stops are kept, and sent when it
-starts again. A call Broadcastify answers `SKIPPED` is marked skipped; one it
+starts again. A call Broadcastify answers `SKIPPED` is marked declined; one it
 answers `REJECTED` is marked failed and not tried again.
 
-**All skipped as already received?** Another node uploads the same system or
+**All declined as already received?** Another node uploads the same system or
 site, and Broadcastify keeps one copy of each call. Nothing is wrong: this node
 is a backup, and Broadcastify takes its copies if the other node stops. See
 [When an upload fails](https://github.com/TrunkRecorder/trunk-recorder-pro/blob/main/docs/plugins/broadcastify.md#when-an-upload-fails).
