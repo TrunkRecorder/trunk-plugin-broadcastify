@@ -16,7 +16,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "broadcastify"
-version = "0.2.2"
+version = "0.3.1"
 dependencies = [
  "schemars",
  "serde",
@@ -372,9 +372,9 @@ dependencies = [
 
 [[package]]
 name = "trunk-recorder-plugin"
-version = "0.17.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a93ed21c1effdaa9b68c3f152a0821cd9ee8cc9f5fca9ecd342479590b4c697d"
+checksum = "e302a496bffbd45e429e872bcf1f97f5c6fae18ea93fb86b738ac89bd70a936e"
 dependencies = [
  "schemars",
  "serde",

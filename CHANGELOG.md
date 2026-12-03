@@ -7,6 +7,21 @@
   Trunk Recorder Pro and behaves differently from one version to the next, so Broadcastify couldn't tell
   from a report which plugin a node runs.
 
+## [0.3.1]
+
+- Built with trunk-recorder-plugin 0.20.0, so it keeps working when a later recorder adds a kind of system,
+  a reason or a mode it doesn't know. Needs Trunk Recorder Pro newer than v0.5.3 (use 0.2.2
+  with v0.5.3 and earlier).
+
+## [0.3.0]
+
+- **Calls Broadcastify turns away are counted as declined** (SDK 0.19.0). A call it answers
+  `SKIPPED` (already received from another node, unit-to-unit, or any other `SKIPPED`) is shown
+  as **Declined** on the plugin's card, apart from the calls the plugin skips itself (a talkgroup
+  filter, encrypted, no audio). They still count as Broadcastify answering, as before.
+- Built with trunk-recorder-plugin 0.19.0: needs Trunk Recorder Pro newer than v0.5.3 (use 0.2.2
+  with v0.5.3 and earlier).
+
 ## [0.2.2]
 
 - **Short, stable reasons for skipped and failed calls** (SDK 0.17.0). Trunk Recorder Pro after 0.5.1
