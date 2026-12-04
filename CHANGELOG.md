@@ -7,6 +7,10 @@
   same way: one with `http://` and another with `https://`, or the host in other letter case, made two
   reporters for one ID (two reports every interval, the same `seq`) and hid the several-sites warning.
   Servers are now compared as the endpoint they name; reports go to the `https` one.
+- **Health reports say which plugin sent them.** Each report's `recorder` now carries `reporter`:
+  `broadcastify` and this plugin's version (node health spec, 2026-11-28). The plugin updates apart from
+  Trunk Recorder Pro and behaves differently from one version to the next, so Broadcastify couldn't tell
+  from a report which plugin a node runs.
 
 ## [0.3.1]
 
