@@ -353,7 +353,7 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
     use trunk_recorder_plugin::testing::{self, MockServer, Request};
-    use trunk_recorder_plugin::{EXIT_CONFIG, HostMessage, Outcome, SiteInfo, SiteRef, SystemInfo, SystemKind};
+    use trunk_recorder_plugin::{CallCopy, EXIT_CONFIG, HostMessage, Outcome, SiteInfo, SystemInfo, SystemKind};
 
     /// Broadcastify as Trunk Recorder's uploader sees it: the metadata POST
     /// answers "0 <where to PUT the audio>" for key "good" and system 42.
@@ -618,7 +618,7 @@ mod tests {
             h.systems[0].sites = vec![SiteInfo { id: 7, name: "north".into(), config: Value::Null }, SiteInfo { id: 8, name: "south".into(), config: south }];
             let mut call = testing::call(&dir, "sys1", 103);
             call.call.site = heard[0].1.into();
-            call.call.sites = heard.iter().map(|&(id, name)| SiteRef { id, name: name.into() }).collect();
+            call.call.copies = heard.iter().map(|&(site_id, site)| CallCopy { site_id, site: site.into(), ..Default::default() }).collect();
             let out = testing::run::<Broadcastify>([HostMessage::Hello(h), HostMessage::CallConcluded(call)]);
             let mut ids: Vec<String> = server.requests().iter().filter_map(|r| r.form_field("systemId")).map(|v| String::from_utf8(v).unwrap()).collect();
             ids.sort();
