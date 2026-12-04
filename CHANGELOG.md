@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.2]
+
+- **TETRA sites' health reports are as complete as P25's** (SDK 0.21.1). With Trunk Recorder Pro after 0.6.2, a
+  TETRA site's report has the share of its main carrier decoded (Broadcastify's **Control Channel On Air**), time
+  without sync (**Sync Loss**), **Phase Error**, and the clock against the cell's network time. The plugin passes on
+  what the recorder measures, so those come with the recorder; this build adds the calls' ACELP voice frames, which
+  the earlier SDK left out.
+- Built with trunk-recorder-plugin 0.21.1.
 ## [Unreleased]
 
 - **One server written two ways is still one server.** Systems naming the same Broadcastify system ID
