@@ -25,10 +25,28 @@ pub struct Upload<'a> {
     pub audio: &'a Path,
 }
 
+/// A stalled connection must not eat the skew window: Broadcastify refuses a
+/// call whose end is more than 15 s from its clock when the details POST lands,
+/// and the queue's next try is 10 s later, so a connect that drags on past a
+/// few seconds loses the call. Short enough that a dead server fails fast,
+/// long enough for a slow-but-live TLS handshake.
+const CONNECT: Duration = Duration::from_secs(5);
+
+/// The details POST's whole budget, per attempt. Broadcastify answers in well
+/// under a second and its Lambda gives up at 6 s, so nothing legitimate needs
+/// longer. It must be short enough that a timed-out first try *and* its
+/// immediate retry both still land inside the 15 s skew window: at 7 s each the
+/// retry lands by ~14 s, whereas a budget at or near 15 s would open the retry
+/// only after the window had already closed. The audio PUT keeps the agent's
+/// longer [`Uploader`] budget (skew is judged on the POST only, and the
+/// presigned URL is good for 180 s).
+const DETAILS: Duration = Duration::from_secs(7);
+
 /// How the plugin talks to Broadcastify (uploads and health reports): every answer read, not an error.
 pub fn agent(timeout: Duration, skip_certificate_check: bool) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().disable_verification(skip_certificate_check).build();
     ureq::Agent::config_builder()
+        .timeout_connect(Some(CONNECT))
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .tls_config(tls)
@@ -39,6 +57,8 @@ pub fn agent(timeout: Duration, skip_certificate_check: bool) -> ureq::Agent {
 
 impl Uploader {
     pub fn new(server: &str, skip_certificate_check: bool, log: Host) -> Uploader {
+        // The agent's global timeout is the audio PUT's budget; the details
+        // POST overrides it with the shorter [`DETAILS`] (see `upload`).
         Uploader { agent: agent(Duration::from_secs(60), skip_certificate_check), server: server.to_string(), log }
     }
 
@@ -49,8 +69,8 @@ impl Uploader {
             Err(e) => return Ok(Attempt::Fail(format!("can't read its M4A: {e}"))),
         };
         let concluded = std::fs::metadata(&u.call.files.json).and_then(|m| m.modified()).ok();
-        let concluded = concluded.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
-        let (meta, length_ms) = metadata(u.call, concluded);
+        let concluded_ms = concluded.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
+        let (meta, length_ms) = metadata(u.call, concluded_ms);
         let mut form = Multipart::new()
             .file("metadata", "call_meta.json", "application/json", meta.to_string().as_bytes())
             .text("callDuration", format!("{:.6}", length_ms as f64 / 1000.0))
@@ -63,7 +83,12 @@ impl Uploader {
             form = form.text("srcId_alias", a);
         }
         let (body, content_type) = form.finish();
-        let mut resp = match self.agent.post(&self.server).header("Content-Type", &content_type).send(&body) {
+        // Skew is judged on when this POST lands, so it gets the short DETAILS
+        // budget; and on a transport failure (no answer at all) it's tried once
+        // more at once, while the call is still young — the queue's next try is
+        // 10 s later, past the 15 s skew window.
+        let post = || self.agent.post(&self.server).config().timeout_global(Some(DETAILS)).build().header("Content-Type", &content_type).send(&body);
+        let mut resp = match post().or_else(|_| post()) {
             Ok(r) => r,
             Err(e) => return Ok(Attempt::Retry(e.to_string())),
         };
@@ -246,17 +271,22 @@ fn fields(meta: &Value) -> Vec<(&'static str, String)> {
 /// back, ending when the call was concluded — when its JSON was written,
 /// which stays the same when an upload is tried again later. The call's
 /// files keep their real times.
-fn metadata(c: &ConcludedCall, concluded: Option<i64>) -> (Value, i64) {
+///
+/// `concluded_ms` is that end in whole milliseconds (the JSON's mtime);
+/// `stop_time_ms` carries it as-is, and the whole-second `stop_time`,
+/// `start_time_ms` and `start_time` are derived from it. Broadcastify's
+/// skew is judged to the millisecond off `stop_time_ms`, so the real mtime
+/// goes out rather than a second rounded off it.
+fn metadata(c: &ConcludedCall, concluded_ms: Option<i64>) -> (Value, i64) {
     let mut v = serde_json::to_value(&c.call).unwrap_or_default();
     let length_ms = c.call.audio_ms();
-    if let Some(end) = concluded.filter(|&t| t > 0 && length_ms > 0) {
-        let stop_ms = end * 1000;
+    if let Some(stop_ms) = concluded_ms.filter(|&t| t > 0 && length_ms > 0) {
         let start_ms = stop_ms - length_ms;
         let start = start_ms as f64 / 1000.0;
         v["start_time_ms"] = json!(start_ms);
         v["start_time"] = json!(start_ms.div_euclid(1000));
         v["stop_time_ms"] = json!(stop_ms);
-        v["stop_time"] = json!(end);
+        v["stop_time"] = json!(stop_ms.div_euclid(1000));
         for list in ["freqList", "srcList"] {
             for e in v.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
                 if let Some(pos) = e["pos"].as_f64() {
@@ -340,14 +370,14 @@ mod tests {
         c.call.call_length_ms = 6120;
         c.call.src_list = vec![Default::default(), Default::default()];
         c.call.src_list[1].src = 4801123;
-        let (meta, _) = metadata(&c, Some(1_794_590_106));
+        let (meta, _) = metadata(&c, Some(1_794_590_106_000));
         let f = |meta: &Value| fields(meta).into_iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ");
         // As in Broadcastify's examples: MHz, the start that's sent in the metadata, the first radio known.
         assert_eq!(f(&meta), "tg=1201 freq=851.1625 ts=1794590099 src=4801123");
         // A patch: its own talkgroup first.
         c.call.patched_talkgroups = vec![1305, 1201];
         c.call.src_list.clear();
-        assert_eq!(f(&metadata(&c, Some(1_794_590_106)).0), "tg=1201,1305 freq=851.1625 ts=1794590099");
+        assert_eq!(f(&metadata(&c, Some(1_794_590_106_000)).0), "tg=1201,1305 freq=851.1625 ts=1794590099");
     }
 
     #[test]
@@ -356,9 +386,22 @@ mod tests {
         c.call.call_length = 4.0;
         assert_eq!(metadata(&c, None).1, 4000);
         c.call.call_length_ms = 4320;
-        let (v, ms) = metadata(&c, Some(1_700_000_010));
+        let (v, ms) = metadata(&c, Some(1_700_000_010_000));
         assert_eq!(ms, 4320);
         assert_eq!(v["start_time_ms"], 1_700_000_005_680i64);
         assert_eq!(v["start_time"], 1_700_000_005);
+    }
+
+    #[test]
+    fn the_end_is_carried_to_the_millisecond() {
+        // Concluded 10.750 s into the epoch: stop_time_ms keeps the 750 ms, the
+        // whole-second stop_time floors it, and the start is derived in ms.
+        let mut c = ConcludedCall::default();
+        c.call.call_length_ms = 4320;
+        let (v, _) = metadata(&c, Some(1_700_000_010_750));
+        assert_eq!(v["stop_time_ms"], 1_700_000_010_750i64);
+        assert_eq!(v["stop_time"], 1_700_000_010);
+        assert_eq!(v["start_time_ms"], 1_700_000_006_430i64);
+        assert_eq!(v["start_time"], 1_700_000_006);
     }
 }
