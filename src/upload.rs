@@ -32,12 +32,15 @@ pub struct Upload<'a> {
 /// long enough for a slow-but-live TLS handshake.
 const CONNECT: Duration = Duration::from_secs(5);
 
-/// The details POST's whole budget. Broadcastify answers in well under a
-/// second and its Lambda gives up at 6 s, so nothing legitimate needs longer;
-/// kept short so a retry still lands inside the 15 s skew window. The audio
-/// PUT keeps the agent's longer [`Uploader`] budget (skew is judged on the
-/// POST only, and the presigned URL is good for 180 s).
-const DETAILS: Duration = Duration::from_secs(15);
+/// The details POST's whole budget, per attempt. Broadcastify answers in well
+/// under a second and its Lambda gives up at 6 s, so nothing legitimate needs
+/// longer. It must be short enough that a timed-out first try *and* its
+/// immediate retry both still land inside the 15 s skew window: at 7 s each the
+/// retry lands by ~14 s, whereas a budget at or near 15 s would open the retry
+/// only after the window had already closed. The audio PUT keeps the agent's
+/// longer [`Uploader`] budget (skew is judged on the POST only, and the
+/// presigned URL is good for 180 s).
+const DETAILS: Duration = Duration::from_secs(7);
 
 /// How the plugin talks to Broadcastify (uploads and health reports): every answer read, not an error.
 pub fn agent(timeout: Duration, skip_certificate_check: bool) -> ureq::Agent {
