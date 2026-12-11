@@ -413,16 +413,19 @@ mod tests {
     fn the_timeline_ends_when_the_call_was_concluded() {
         let (dir, server) = (testing::temp_dir("bcfy"), broadcastify());
         let call = testing::call(&dir, "sys1", 101);
-        // Concluded (its JSON written) 20 s after the last audio.
-        let concluded = std::time::UNIX_EPOCH + Duration::from_secs(call.call.stop_time as u64 + 20);
+        // Concluded (its JSON written) 20.25 s after the last audio: the real
+        // mtime, to the millisecond, is what skew is judged on.
+        let concluded = std::time::UNIX_EPOCH + Duration::from_millis(call.call.stop_time as u64 * 1000 + 20_250);
         std::fs::File::options().write(true).open(&call.files.json).unwrap().set_modified(concluded).unwrap();
         testing::run::<Broadcastify>([hello(&dir, server.url(), json!({ "apiKey": "good", "systemId": 42 })), HostMessage::CallConcluded(call.clone())]);
         let meta: Value = serde_json::from_slice(&server.requests()[0].form_field("metadata").unwrap()).unwrap();
-        let stop = call.call.stop_time + 20;
-        assert_eq!(meta["stop_time"], stop);
-        assert_eq!(meta["stop_time_ms"], stop * 1000);
-        assert_eq!(meta["start_time"], stop - 3);
-        assert_eq!(meta["freqList"][0]["time"], (stop - 3) as f64);
+        let stop_ms = (call.call.stop_time + 20) * 1000 + 250;
+        assert_eq!(meta["stop_time_ms"], stop_ms);
+        assert_eq!(meta["stop_time"], stop_ms.div_euclid(1000));
+        // Call is 3 s long: start is 3 s before the end, to the millisecond.
+        assert_eq!(meta["start_time_ms"], stop_ms - 3000);
+        assert_eq!(meta["start_time"], (stop_ms - 3000).div_euclid(1000));
+        assert_eq!(meta["freqList"][0]["time"], (stop_ms - 3000) as f64 / 1000.0);
     }
 
     #[test]
