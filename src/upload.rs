@@ -2,8 +2,10 @@
 //! does it: POST the call's details (multipart) to the upload server, which
 //! answers `0 <url>`; then PUT the audio to that URL.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::time::{Duration, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use trunk_recorder_plugin::{Attempt, ConcludedCall, Host, Multipart};
@@ -13,6 +15,10 @@ pub struct Uploader {
     server: String,
     /// For what a call's reason leaves out (Broadcastify's whole answer).
     log: Host,
+    /// Presigned audio URLs from details POSTs whose audio push hasn't landed
+    /// yet, by (call path, Broadcastify system ID): a retry re-sends the audio
+    /// to these rather than POSTing the details again (see [`Uploader::upload`]).
+    pending: Mutex<HashMap<(String, u32), (String, Instant)>>,
 }
 
 /// What Broadcastify needs to know about a call, besides its audio.
@@ -42,6 +48,16 @@ const CONNECT: Duration = Duration::from_secs(5);
 /// presigned URL is good for 180 s).
 const DETAILS: Duration = Duration::from_secs(7);
 
+/// How long a presigned audio URL from a succeeded details POST stays usable.
+/// Broadcastify's URL is good for ~180 s. A stalled or failed audio push is
+/// retried against the same URL within this window, so the retry re-sends only
+/// the audio and never POSTs the details again: a re-POST of a call now older
+/// than the 15 s skew window would be rejected `REJECTED-CALL-SKEW` even though
+/// the call was already accepted at the first POST. Past this the URL is
+/// dropped and the retry starts over (and is skew-rejected, as a call this old
+/// should be). A little under 180 s, to clear before the URL expires.
+const PRESIGNED_GOOD: Duration = Duration::from_secs(150);
+
 /// How the plugin talks to Broadcastify (uploads and health reports): every answer read, not an error.
 pub fn agent(timeout: Duration, skip_certificate_check: bool) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().disable_verification(skip_certificate_check).build();
@@ -59,7 +75,7 @@ impl Uploader {
     pub fn new(server: &str, skip_certificate_check: bool, log: Host) -> Uploader {
         // The agent's global timeout is the audio PUT's budget; the details
         // POST overrides it with the shorter [`DETAILS`] (see `upload`).
-        Uploader { agent: agent(Duration::from_secs(60), skip_certificate_check), server: server.to_string(), log }
+        Uploader { agent: agent(Duration::from_secs(60), skip_certificate_check), server: server.to_string(), log, pending: Mutex::new(HashMap::new()) }
     }
 
     /// Sends the call; Err: Broadcastify turned down the node's settings.
@@ -68,6 +84,14 @@ impl Uploader {
             Ok(b) => b,
             Err(e) => return Ok(Attempt::Fail(format!("can't read its M4A: {e}"))),
         };
+        // A call that failed only at the audio push kept its presigned URL: its
+        // retry re-sends the audio to that URL and skips the details POST, so a
+        // stalled push never re-POSTs a now-too-old call into a skew rejection.
+        let key = (u.call.path.clone(), u.system_id);
+        self.forget_stale();
+        if let Some(url) = self.fresh_url(&key) {
+            return Ok(self.put_audio(&key, &url, &audio));
+        }
         let concluded = std::fs::metadata(&u.call.files.json).and_then(|m| m.modified()).ok();
         let concluded_ms = concluded.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
         let (meta, length_ms) = metadata(u.call, concluded_ms);
@@ -108,12 +132,54 @@ impl Uploader {
                 return Ok(a);
             }
         };
-        let r = self.agent.put(&audio_url).header("Content-Type", "audio/aac").send(&audio[..]);
-        Ok(match r {
-            Ok(r) if r.status().is_success() => Attempt::Done { url: String::new() },
-            Ok(r) => Attempt::Retry(format!("audio upload: HTTP {}", r.status().as_u16())),
+        self.remember(&key, &audio_url);
+        Ok(self.put_audio(&key, &audio_url, &audio))
+    }
+
+    /// PUTs the audio to the presigned `url`. On success, or a refusal from the
+    /// store that the URL itself can't outlast, the call is done with that URL;
+    /// on a transport failure or the store wobbling, the URL is kept so the
+    /// queue's retry re-sends only the audio, not the details.
+    fn put_audio(&self, key: &(String, u32), url: &str, audio: &[u8]) -> Attempt {
+        match self.agent.put(url).header("Content-Type", "audio/aac").send(audio) {
+            Ok(r) if r.status().is_success() => {
+                self.forget(key);
+                Attempt::Done { url: String::new() }
+            }
+            Ok(r) => {
+                let status = r.status().as_u16();
+                // A 5xx is the store wobbling; the presigned URL is still good,
+                // so keep it for the retry. A 4xx is the URL itself — spent,
+                // expired, or malformed — so drop it and let the retry POST for
+                // a fresh one.
+                if (400..500).contains(&status) {
+                    self.forget(key);
+                }
+                Attempt::Retry(format!("audio upload: HTTP {status}"))
+            }
+            // A stall or a dropped connection: the URL is still good, so keep it.
             Err(e) => Attempt::Retry(format!("audio upload: {e}")),
-        })
+        }
+    }
+
+    /// The presigned URL remembered for `key`, if its details POST is recent
+    /// enough ([`PRESIGNED_GOOD`]) that the URL is still usable.
+    fn fresh_url(&self, key: &(String, u32)) -> Option<String> {
+        self.pending.lock().unwrap().get(key).filter(|(_, when)| when.elapsed() < PRESIGNED_GOOD).map(|(url, _)| url.clone())
+    }
+
+    fn remember(&self, key: &(String, u32), url: &str) {
+        self.pending.lock().unwrap().insert(key.clone(), (url.to_string(), Instant::now()));
+    }
+
+    fn forget(&self, key: &(String, u32)) {
+        self.pending.lock().unwrap().remove(key);
+    }
+
+    /// Drops URLs whose window has passed, so the map holds only calls whose
+    /// audio push is still worth retrying against a remembered URL.
+    fn forget_stale(&self) {
+        self.pending.lock().unwrap().retain(|_, (_, when)| when.elapsed() < PRESIGNED_GOOD);
     }
 }
 
@@ -403,5 +469,39 @@ mod tests {
         assert_eq!(v["stop_time"], 1_700_000_010);
         assert_eq!(v["start_time_ms"], 1_700_000_006_430i64);
         assert_eq!(v["start_time"], 1_700_000_006);
+    }
+
+    /// When only the audio push fails, the retry re-sends the audio to the
+    /// presigned URL it already has — it does not POST the details again (a
+    /// re-POST of a now-older call would be rejected for skew).
+    #[test]
+    fn a_failed_audio_push_retries_the_audio_not_the_details() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use trunk_recorder_plugin::testing;
+        let dir = testing::temp_dir("bcfy-put");
+        let puts = Arc::new(AtomicUsize::new(0));
+        let p = puts.clone();
+        let server = testing::MockServer::start(move |req| {
+            if req.method == "PUT" {
+                // The first audio push fails (a store wobble); the next lands.
+                return if p.fetch_add(1, Ordering::SeqCst) == 0 { (500, String::new()) } else { (200, String::new()) };
+            }
+            (200, format!("0 http://{}/audio/abc.m4a?sig=1", req.header("host").unwrap()))
+        });
+        let (host, _captured) = testing::capture();
+        let up = Uploader::new(&format!("{}/call-upload", server.url()), false, host);
+        let call = testing::call(&dir, "sys1", 101);
+        let m4a = call.files.m4a.clone().unwrap();
+        let u = Upload { system_id: 42, api_key: "good", alias: None, call: &call, audio: &m4a };
+        // First attempt: details POST succeeds, audio push fails → retry.
+        assert!(matches!(up.upload(&u).unwrap(), Attempt::Retry(m) if m.contains("audio upload")));
+        // The retry reuses the presigned URL: audio only, no second POST.
+        assert!(matches!(up.upload(&u).unwrap(), Attempt::Done { .. }));
+        let reqs = server.requests();
+        assert_eq!(reqs.iter().filter(|q| q.method == "POST").count(), 1, "details POSTed once: {reqs:?}");
+        assert_eq!(reqs.iter().filter(|q| q.method == "PUT").count(), 2, "audio pushed twice: {reqs:?}");
+        // The call is done, so its URL is let go.
+        assert!(up.pending.lock().unwrap().is_empty());
     }
 }

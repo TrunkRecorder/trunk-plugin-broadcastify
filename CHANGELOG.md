@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.3]
+
+- **A stalled upload no longer loses the call to a skew rejection.** Broadcastify rejects a call whose
+  details reach it more than 15 s after the call ended (`REJECTED-CALL-SKEW`). The details POST now has a
+  tight per-attempt budget (7 s, with a 5 s connect) and is retried at once on a transport failure, so a
+  slow first try and its retry both still land inside that window. And when only the **audio push** fails —
+  the common case, an object-store stall — the retry re-sends the audio to the presigned URL it already has
+  (good for ~180 s) rather than POSTing the details afresh: a re-POST of a call now past 15 s would be
+  rejected for skew even though its first POST was accepted.
+- **A call's end time is carried to the millisecond**, so skew is judged on the real conclusion time
+  rather than a whole second rounded off it.
+
 ## [0.3.2]
 
 - Built with trunk-recorder-plugin 0.22.0, which tells a call's sites as its `copies`. A call heard on
