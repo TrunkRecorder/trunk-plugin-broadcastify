@@ -25,7 +25,9 @@ what Trunk Recorder's built-in Broadcastify uploader does.
 | **Send health reports** | Every 5 minutes, tell Broadcastify how well this recorder hears each system it uploads (see [Health reports](#health-reports)). On by default. Leave it on: without them Broadcastify can't compare your node with others, so it may get a lower priority or be left out, and can't tell you about problems with it (see [Turning them off](#turning-them-off)). |
 | **Health report server** | Leave it empty: reports go beside the upload server (`…/call-health`). |
 
-A system can set each of these again for itself (its *shared settings* on its card in Setup).
+A system can set **Send talker aliases** again for itself (its *shared settings* on its card in Setup). The
+server, the certificate check and the health reports are one for each copy of the plugin: to upload a
+system to another server, add another copy.
 
 For each system:
 

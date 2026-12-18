@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0]
+
+- **One server for each copy of the plugin.** A system can no longer set its own **Upload server**: a system
+  that uploads to another server is another copy of the plugin (Trunk Recorder Pro's plugin copies,
+  trunk-recorder-pro#434). **Send talker aliases** can still be set for a system; the API key and system ID
+  stay per system and per site. The health reports go to the copy's server, set once at the top.
+- Built with the trunk-recorder-plugin SDK 0.24.0. Needs the Trunk Recorder Pro release with plugin copies.
+
 ## [0.3.3]
 
 - **A stalled upload no longer loses the call to a skew rejection.** Broadcastify rejects a call whose
