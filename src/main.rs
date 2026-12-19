@@ -14,7 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use trunk_recorder_plugin::health::Recorder;
 use trunk_recorder_plugin::{
-    Attempt, CallQueue, ConcludedCall, Host, Manifest, Plugin, QueueOptions, Setup, State, System, TalkgroupFilter, Talkgroups, Topic, Totals, format,
+    Attempt, CallQueue, ConcludedCall, Host, Manifest, Plugin, QueueOptions, Report, Setup, State, System, TalkgroupFilter, Talkgroups, Topic, Totals, format,
 };
 
 use upload::{Upload, Uploader};
@@ -79,9 +79,6 @@ struct SystemConfig {
 
 /// Where a system's calls go.
 struct Target {
-    /// The queue's lane for its server: its host ("" for Broadcastify's own).
-    lane: String,
-    uploader: Arc<Uploader>,
     /// Send talker aliases.
     aliases: bool,
     filter: TalkgroupFilter,
@@ -97,11 +94,11 @@ fn node(c: &SystemConfig) -> Option<(u32, &str)> {
 
 struct Broadcastify {
     queue: CallQueue,
-    /// Health reports, one thread for each server they go to.
+    /// Health reports (one thread, for the copy's server; none when they're off).
     reports: Vec<health::Reports>,
 }
 
-/// A server's lane in the queue, and the name it goes by on the dashboard
+/// The server's lane in the queue, and the name it goes by on the dashboard
 /// ("Broadcastify Calls at <host>"): Broadcastify's own is just "Broadcastify Calls".
 fn lane_of(server: &str) -> String {
     if server == DEFAULT_SERVER {
@@ -119,9 +116,9 @@ impl Plugin for Broadcastify {
             name: "Broadcastify Calls".into(),
             subscribe: vec![Topic::CallConcluded, Topic::Totals],
             audio_formats: vec![format::M4A.into()],
-            // Each read per system: a system can upload elsewhere, its own way. (Not the certificate
-            // check: whether to trust a server is the recorder's decision, made once.)
-            system_overrides: vec!["server".into(), "talkerAliases".into()],
+            // Read per system. The server and what's tied to it (the certificate check, the health
+            // reports) are the copy's: a system that needs another server is another copy.
+            system_overrides: vec!["talkerAliases".into()],
             // A site that's a Broadcastify Calls system of its own.
             site_overrides: vec!["apiKey".into(), "systemId".into()],
             ..trunk_recorder_plugin::manifest!()
@@ -133,18 +130,24 @@ impl Plugin for Broadcastify {
         if !setup.has_format(format::M4A) {
             return Err("Broadcastify needs calls as M4A, and there's no M4A encoder on this computer. Install ffmpeg, then start recording again.".into());
         }
-        // One uploader for each server (a system can override it), and certificate check (the same for all).
+        // One server for the copy (a system that needs another is another copy), with its certificate check.
         let skip = setup.config.skip_certificate_check;
-        let mut uploaders: HashMap<(String, bool), Arc<Uploader>> = HashMap::new();
+        let server = setup.config.server.trim().to_string();
+        if !(server.starts_with("https://") || server.starts_with("http://")) {
+            return Err(format!("The upload server has to be a web address (https://…), not \"{server}\""));
+        }
+        let uploader = Arc::new(Uploader::new(&server, skip, host.clone()));
+        let lane = lane_of(&server);
+        let to = if lane.is_empty() { String::new() } else { format!(" to {lane}") };
+        let health_url = health_url_of(&setup.config);
         // By short name, and the name of each system id: a call finds its system by id, the same
         // after a rename (one saved by a recorder before ids, by short name).
         let mut targets: HashMap<String, Target> = HashMap::new();
         let mut names: HashMap<u32, String> = HashMap::new();
-        // Health reports' nodes, by where they go (and certificate check).
-        // Keyed by the endpoint however its address is written ([`endpoint`]), with the address to send to.
-        let mut health_nodes: BTreeMap<(String, bool), (String, Vec<health::Node>)> = BTreeMap::new();
-        // What each system ID uploads, by server: one ID uploading several sites is said ([`sites`]).
-        let mut covers: BTreeMap<(String, u32), sites::Covers> = BTreeMap::new();
+        // Health reports' nodes.
+        let mut health_nodes: Vec<health::Node> = Vec::new();
+        // What each system ID uploads: one ID uploading several sites is said ([`sites`]).
+        let mut covers: BTreeMap<u32, sites::Covers> = BTreeMap::new();
         let data_dir = setup.data_dir.clone();
         for s in setup.systems {
             let Some(c) = &s.config else { continue };
@@ -160,27 +163,20 @@ impl Plugin for Broadcastify {
             if node(c).is_none() && sites.is_empty() {
                 continue;
             }
-            let server = s.settings.server.trim().to_string();
-            if !(server.starts_with("https://") || server.starts_with("http://")) {
-                return Err(format!("The upload server has to be a web address (https://…), not \"{server}\""));
-            }
             if skip {
                 host.warn(format!("not checking the certificate of {server} for {}", s.short_name));
             }
             // A site with an ID of its own goes to it; the others, to the system's.
             for t in &s.sites {
                 if let Some((id, _)) = t.config.as_ref().and_then(node).or(node(c)) {
-                    covers.entry((endpoint(&server), id)).or_default().push((s.short_name.clone(), Some(t.name.clone())));
+                    covers.entry(id).or_default().push((s.short_name.clone(), Some(t.name.clone())));
                 }
             }
             if let (true, Some((id, _))) = (s.sites.is_empty(), node(c)) {
-                covers.entry((endpoint(&server), id)).or_default().push((s.short_name.clone(), None));
+                covers.entry(id).or_default().push((s.short_name.clone(), None));
             }
-            let uploader = uploaders.entry((server.clone(), skip)).or_insert_with(|| Arc::new(Uploader::new(&server, skip, host.clone()))).clone();
             let filter = c.talkgroups.filter_for(&s.short_name)?;
             let filtered = if filter.is_empty() { String::new() } else { format!(", talkgroups: {}", filter.describe()) };
-            let lane = lane_of(&server);
-            let to = if lane.is_empty() { String::new() } else { format!(" to {lane}") };
             match node(c) {
                 Some((id, key)) => host.info(format!("uploading {}{to} as system {id} (key …{}){filtered}", s.short_name, last2(key))),
                 None => host.info(format!("uploading {}{to} only from its sites with a Broadcastify system of their own{filtered}", s.short_name)),
@@ -191,22 +187,16 @@ impl Plugin for Broadcastify {
             if s.id != 0 {
                 names.insert(s.id, s.short_name.clone());
             }
-            if let Some(url) = health_url_of(&s.settings) {
+            if health_url.is_some() {
                 // The system's node is its sites but those that are a Broadcastify system of their own; each of
                 // those IDs is a node too, with every site that names it.
                 let (nodes, notes) = health::nodes_of(&s.short_name, node(c), &sites);
                 for n in notes {
                     host.warn(n);
                 }
-                // Systems whose servers are one endpoint written two ways are one group, so one system ID is one
-                // report there whichever way each wrote it (https preferred).
-                let group = health_nodes.entry((endpoint(&url), skip)).or_insert_with(|| (url.clone(), Vec::new()));
-                if group.0.starts_with("http://") && url.starts_with("https://") {
-                    group.0 = url;
-                }
-                group.1.extend(nodes);
+                health_nodes.extend(nodes);
             }
-            targets.insert(s.short_name.clone(), Target { lane, uploader, aliases: s.settings.talker_aliases, filter, system: s });
+            targets.insert(s.short_name.clone(), Target { aliases: s.settings.talker_aliases, filter, system: s });
         }
         if targets.is_empty() {
             return Err("Add your Broadcastify API key and system ID to the systems you want to upload.".into());
@@ -214,84 +204,83 @@ impl Plugin for Broadcastify {
         // Said in the log, and as a notice on the plugin's card (beside its status, which goes on
         // saying how uploads are going).
         let notices = sites::Notices::default();
-        for ((_, id), on) in covers.iter().filter(|(_, on)| on.len() > 1) {
+        for (id, on) in covers.iter().filter(|(_, on)| on.len() > 1) {
             let what = sites::several(*id, on);
             host.warn(format!("{what} {}", sites::ADVICE));
             notices.add(&host, *id, what);
         }
-        // Each server is a lane of the queue: one that's down holds up no other.
         let targets = Arc::new(targets);
-        let lanes = targets.clone();
         let opts = QueueOptions { threads: UPLOAD_THREADS, noun: "upload", endpoint: Some("Broadcastify Calls".into()), ..QueueOptions::saved_in(&data_dir) };
         let names = Arc::new(names);
         // A call's system: by its id, else (a call from before ids) its short name.
         let of = move |call: &ConcludedCall| names.get(&call.call.system_id).cloned().unwrap_or_else(|| call.call.short_name.clone());
-        let lane_of_call = of.clone();
-        let lane = move |call: &ConcludedCall| lanes.get(&lane_of_call(call)).map(|t| t.lane.clone()).unwrap_or_default();
         // Systems whose settings Broadcastify turned down, said once each.
         let refused = Mutex::new(HashSet::new());
         let status = host.clone();
         let status_host = host.clone();
         let log = host.clone();
-        let queue = CallQueue::start_by(host, opts, lane, move |call: &ConcludedCall| {
-            let Some(t) = targets.get(&of(call)) else {
-                return Attempt::Skip("no Broadcastify API key for this system".into());
-            };
-            if call.call.encrypted {
-                return Attempt::Skip("encrypted".into());
-            }
-            // Kept with none by "Keep calls with no audio": nothing to play.
-            if !call.call.has_audio() {
-                return Attempt::Skip("no audio".into());
-            }
-            if !t.filter.passes(call.call.talkgroup) {
-                log.info(format!("{}: talkgroup {} isn't uploaded (talkgroup filter)", call.path, call.call.talkgroup));
-                return Attempt::Skip("talkgroup filter".into());
-            }
-            let Some(m4a) = &call.files.m4a else {
-                return Attempt::Fail("this call couldn't be encoded as M4A".into());
-            };
-            let alias = if t.aliases { call.call.src_list.first().map(|s| s.tag_ota.trim()).filter(|a| !a.is_empty()) } else { None };
-            // Each Broadcastify system the sites that heard it send to, once.
-            let mut nodes: Vec<(u32, &str, Option<&str>)> = Vec::new();
-            for d in t.system.targets(&call.call) {
-                if let Some((id, key)) = node(d.config).filter(|(id, key)| !nodes.iter().any(|n| (n.0, n.1) == (*id, *key))) {
-                    nodes.push((id, key, d.site.map(|s| s.name.as_str())));
+        let queue = CallQueue::start_by(
+            host,
+            opts,
+            move |_| lane.clone(),
+            move |call: &ConcludedCall| {
+                let Some(t) = targets.get(&of(call)) else {
+                    return Attempt::Skip("no Broadcastify API key for this system".into());
+                };
+                if call.call.encrypted {
+                    return Attempt::Skip("encrypted".into());
                 }
-            }
-            if nodes.is_empty() {
-                return Attempt::Skip("none of the sites that heard it has a Broadcastify system".into());
-            }
-            // (Tried again, a system that already has it says so, and it's declined there.)
-            let attempts =
-                nodes.into_iter().map(|(system_id, api_key, site)| match t.uploader.upload(&Upload { system_id, api_key, alias, call, audio: m4a }) {
-                    Ok(a) => a,
-                    // Trying again won't help (Trunk Recorder would): the call fails now, and the plugin's status says what to fix.
-                    Err(r) => {
-                        // A site of its own is named so ("dcfd's site south").
-                        let who = site.map_or_else(|| call.call.short_name.clone(), |s| format!("{}'s site {s}", call.call.short_name));
-                        let m = r.message(&who, system_id);
-                        if refused.lock().unwrap().insert(who) {
-                            status.status(State::Error, &m);
-                        }
-                        Attempt::Fail(m)
+                // Kept with none by "Keep calls with no audio": nothing to play.
+                if !call.call.has_audio() {
+                    return Attempt::Skip("no audio".into());
+                }
+                if !t.filter.passes(call.call.talkgroup) {
+                    log.info(format!("{}: talkgroup {} isn't uploaded (talkgroup filter)", call.path, call.call.talkgroup));
+                    return Attempt::Skip("talkgroup filter".into());
+                }
+                let Some(m4a) = &call.files.m4a else {
+                    return Attempt::Fail("this call couldn't be encoded as M4A".into());
+                };
+                let alias = if t.aliases { call.call.src_list.first().map(|s| s.tag_ota.trim()).filter(|a| !a.is_empty()) } else { None };
+                // Each Broadcastify system the sites that heard it send to, once.
+                let mut nodes: Vec<(u32, &str, Option<&str>)> = Vec::new();
+                for d in t.system.targets(&call.call) {
+                    if let Some((id, key)) = node(d.config).filter(|(id, key)| !nodes.iter().any(|n| (n.0, n.1) == (*id, *key))) {
+                        nodes.push((id, key, d.site.map(|s| s.name.as_str())));
                     }
-                });
-            Attempt::together(attempts)
-        });
+                }
+                if nodes.is_empty() {
+                    return Attempt::Skip("none of the sites that heard it has a Broadcastify system".into());
+                }
+                // (Tried again, a system that already has it says so, and it's declined there.)
+                let attempts =
+                    nodes.into_iter().map(|(system_id, api_key, site)| match uploader.upload(&Upload { system_id, api_key, alias, call, audio: m4a }) {
+                        Ok(a) => a,
+                        // Trying again won't help (Trunk Recorder would): the call fails now, and the plugin's status says what to fix.
+                        Err(r) => {
+                            // A site of its own is named so ("dcfd's site south").
+                            let who = site.map_or_else(|| call.call.short_name.clone(), |s| format!("{}'s site {s}", call.call.short_name));
+                            let m = r.message(&who, system_id);
+                            if refused.lock().unwrap().insert(who) {
+                                status.status(State::Error, &m);
+                            }
+                            Attempt::Fail(m)
+                        }
+                    });
+                Attempt::together(attempts)
+            },
+        );
         let recorder = Recorder::of(&setup.host);
-        let reports = health_nodes
-            .into_iter()
-            // One report per system ID: Broadcastify takes no more each interval.
-            .map(|((_, skip), (url, nodes))| {
-                health::Reports::start(status_host.clone(), url, skip, recorder.clone(), health::one_per_id(nodes), notices.clone())
-            })
-            .collect();
+        // One report per system ID: Broadcastify takes no more each interval.
+        let reports = match health_url {
+            Some(url) => vec![health::Reports::start(status_host, url, skip, recorder, health::one_per_id(health_nodes), notices)],
+            None => Vec::new(),
+        };
         Ok(Broadcastify { queue, reports })
     }
 
-    fn call_concluded(&mut self, call: ConcludedCall) {
-        self.queue.push(call);
+    fn call_concluded(&mut self, call: ConcludedCall) -> Report {
+        self.queue.push(call)
     }
 
     fn totals(&mut self, t: Totals) {
@@ -308,19 +297,8 @@ impl Plugin for Broadcastify {
     }
 }
 
-/// Where a system's health reports go: none when they're off, or its upload server has no
+/// Where the copy's health reports go: none when they're off, or its upload server has no
 /// `call-health` beside its `call-upload`.
-/// An address as the endpoint it names: written in any case, with `http` or `https`, with or
-/// without a trailing slash, it's the same server (and the same Broadcastify system IDs).
-fn endpoint(url: &str) -> String {
-    let url = url.trim().trim_end_matches('/');
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    match rest.split_once('/') {
-        Some((host, path)) => format!("{}/{path}", host.to_ascii_lowercase()),
-        None => rest.to_ascii_lowercase(),
-    }
-}
-
 fn health_url_of(settings: &Config) -> Option<String> {
     if !settings.health_reports {
         return None;
@@ -332,8 +310,7 @@ fn health_url_of(settings: &Config) -> Option<String> {
     health::health_url(settings.server.trim())
 }
 
-/// Uploads worked on at once, for each server. Every system sending to the
-/// same server shares them, and each upload is two round trips (the details,
+/// Uploads worked on at once. Every system shares them, and each upload is two round trips (the details,
 /// then the audio): at 4800 calls an hour, the SDK's 2 would leave each
 /// upload 1.5 s before calls start to wait.
 const UPLOAD_THREADS: usize = 4;
@@ -605,7 +582,8 @@ mod tests {
         assert_eq!(c["properties"]["healthReports"]["default"], true);
         // What a system can set again is one of its settings.
         assert!(m.system_overrides.iter().all(|k| c["properties"].get(k).is_some()), "{:?}", m.system_overrides);
-        assert!(!m.system_overrides.contains(&"skipCertificateCheck".to_string()), "the certificate check is one for the recorder");
+        // The server, and what's tied to it, are the copy's: a system that needs another is another copy.
+        assert_eq!(m.system_overrides, ["talkerAliases"]);
     }
 
     /// A site with a Broadcastify Calls system of its own (its settings in Setup): the calls it heard go
@@ -951,36 +929,6 @@ mod tests {
         assert_eq!(seqs, (0..r.reports.len() as u64).collect::<Vec<_>>());
     }
 
-    /// One server written two ways is one endpoint: a system ID on both is one node there, and its
-    /// sites are counted together for the several-sites notice.
-    #[test]
-    fn one_server_written_two_ways_is_one_endpoint() {
-        let e = endpoint("https://api.broadcastify.com/call-upload");
-        for other in ["https://API.Broadcastify.com/call-upload", "http://api.broadcastify.com/call-upload/", " https://api.broadcastify.com/call-upload// "] {
-            assert_eq!(endpoint(other), e, "{other}");
-        }
-        assert_ne!(endpoint("https://api.broadcastify.com/call-upload-dev"), e);
-        assert_ne!(endpoint("https://other.example/call-upload"), e);
-    }
-
-    /// Two systems naming one system ID, one writing the server with `https`: still one endpoint, so
-    /// the ID is said to upload both (and is one node there, not two).
-    #[test]
-    fn two_systems_with_one_id_on_one_server_written_two_ways_are_one_node() {
-        let id = json!({ "apiKey": "good", "systemId": 42 });
-        let (dir, server) = (testing::temp_dir("bcfy"), MockServer::start(|_: &Request| (200, r#"{}"#.into())));
-        let mut h = testing::hello(&dir, json!({ "server": format!("{}/call-upload", server.url()) }));
-        h.systems[0].config = id.clone();
-        h.systems.push(SystemInfo {
-            settings: json!({ "server": format!("{}/call-upload/", server.url().replacen("http://", "https://", 1)) }),
-            ..system(1, "sys2", id)
-        });
-        let out = testing::run::<Broadcastify>([HostMessage::Hello(h)]);
-        let several: Vec<String> = out.logs().into_iter().map(|l| l.1).filter(|l| l.contains(" is uploading ")).collect();
-        assert_eq!(several.len(), 1, "{several:?}");
-        assert!(several[0].starts_with("Broadcastify system 42 is uploading 2 sites"), "{}", several[0]);
-    }
-
     /// A plugin (re)started while recording is under way has one totals to go on: no report with no
     /// time in it (Broadcastify turns those down); the next totals give it a window.
     #[test]
@@ -995,29 +943,29 @@ mod tests {
         assert_eq!(r.reports[0]["window"]["start"], 5000.0);
     }
 
-    /// A system can override the server, and whether talker aliases go.
+    /// A system can set whether talker aliases go; the server is the copy's.
     #[test]
-    fn a_system_overrides_the_server_and_aliases() {
-        let (dir, main, other) = (testing::temp_dir("bcfy"), broadcastify(), broadcastify());
-        let mut h = testing::hello(&dir, json!({ "server": format!("{}/call-upload", main.url()) }));
+    fn a_system_overrides_the_aliases() {
+        let (dir, server) = (testing::temp_dir("bcfy"), broadcastify());
+        let mut h = testing::hello(&dir, json!({ "server": format!("{}/call-upload", server.url()) }));
         h.systems[0].config = json!({ "apiKey": "good", "systemId": 42 });
         h.systems.push(SystemInfo {
             index: 1,
+            id: 2,
             short_name: "sys2".into(),
             kind: SystemKind::P25,
             config: json!({ "apiKey": "good", "systemId": 42 }),
-            settings: json!({ "server": format!("{}/call-upload", other.url()), "talkerAliases": false }),
+            settings: json!({ "talkerAliases": false }),
             ..Default::default()
         });
         let mut one = testing::call(&dir, "sys1", 101);
         one.call.src_list[0].tag_ota = "ENGINE 1".into();
         let mut two = testing::call(&dir, "sys2", 202);
+        two.call.system_id = 2;
         two.call.src_list[0].tag_ota = "ENGINE 2".into();
         let out = testing::run::<Broadcastify>([HostMessage::Hello(h), HostMessage::CallConcluded(one), HostMessage::CallConcluded(two)]);
         assert!(out.results().iter().all(|r| r.1 == Outcome::Ok), "{:?}", out.results());
-        let alias = |s: &MockServer| s.requests()[0].form_field("srcId_alias").map(|a| String::from_utf8(a).unwrap());
-        assert_eq!(alias(&main).as_deref(), Some("ENGINE 1"));
-        assert_eq!(alias(&other), None, "sys2 doesn't send aliases");
-        assert_eq!(other.requests().len(), 2, "metadata, then audio");
+        let aliases: Vec<String> = server.requests().iter().filter_map(|q| q.form_field("srcId_alias")).map(|a| String::from_utf8(a).unwrap()).collect();
+        assert_eq!(aliases, ["ENGINE 1"], "sys2 doesn't send aliases");
     }
 }
