@@ -14,7 +14,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use trunk_recorder_plugin::health::Recorder;
 use trunk_recorder_plugin::{
-    Attempt, CallQueue, ConcludedCall, Host, Manifest, Plugin, QueueOptions, Report, Setup, State, System, TalkgroupFilter, Talkgroups, Topic, Totals, format,
+    Attempt, CallQueue, CallRecord, ConcludedCall, Host, Manifest, Plugin, QueueOptions, Report, Setup, State, System, TalkgroupFilter, Talkgroups, Topic,
+    Totals, format,
 };
 
 use upload::{Upload, Uploader};
@@ -230,6 +231,9 @@ impl Plugin for Broadcastify {
                 if call.call.encrypted {
                     return Attempt::Skip("encrypted".into());
                 }
+                if tetra_private(&call.call) {
+                    return Attempt::Skip(upload::UNIT_TO_UNIT.into());
+                }
                 // Kept with none by "Keep calls with no audio": nothing to play.
                 if !call.call.has_audio() {
                     return Attempt::Skip("no audio".into());
@@ -295,6 +299,13 @@ impl Plugin for Broadcastify {
             r.stop();
         }
     }
+}
+
+/// A TETRA private call: its `talkgroup` is the radio called. Broadcastify takes none, and can't tell
+/// (as it does P25's, by an ID above 65535): TETRA's talkgroups and radio IDs are both 24 bits.
+/// `unit_to_unit` is newer than this SDK's `CallRecord`, so it's among the fields it doesn't know.
+fn tetra_private(call: &CallRecord) -> bool {
+    call.system_type == "tetra" && call.extra.get("unit_to_unit").and_then(|v| v.as_bool()).unwrap_or(false)
 }
 
 /// Where the copy's health reports go: none when they're off, or its upload server has no
@@ -384,6 +395,34 @@ mod tests {
         assert_eq!((r[1].method.as_str(), r[1].path.as_str()), ("PUT", "/audio/abc.m4a?sig=1"));
         assert_eq!(r[1].header("content-type"), Some("audio/aac"));
         assert_eq!(r[1].body, std::fs::read(call.files.m4a.unwrap()).unwrap());
+    }
+
+    /// Read from the recorder's JSON, so that an SDK whose `CallRecord` has `unit_to_unit` itself
+    /// fails this until [`tetra_private`] reads it there.
+    #[test]
+    fn a_tetra_private_call_isnt_sent() {
+        let (dir, server) = (testing::temp_dir("bcfy"), broadcastify());
+        let call = |tg: u32, kind: &str, private: bool| {
+            let mut c = testing::call(&dir, "sys1", tg);
+            let mut v = serde_json::to_value(&c.call).unwrap();
+            v["system_type"] = kind.into();
+            if private {
+                v["unit_to_unit"] = true.into();
+            }
+            c.call = serde_json::from_value(v).unwrap();
+            HostMessage::CallConcluded(c)
+        };
+        let out = testing::run::<Broadcastify>([
+            hello(&dir, server.url(), json!({ "apiKey": "good", "systemId": 42 })),
+            call(5_004_001, "tetra", true),
+            // A group's, with as big a number.
+            call(5_004_002, "tetra", false),
+        ]);
+        let mut told: Vec<_> = out.results().into_iter().map(|r| (r.1, r.2)).collect();
+        told.sort_by_key(|r| r.1.clone());
+        assert_eq!(told, [(Outcome::Ok, String::new()), (Outcome::Skipped, "unit-to-unit".into())]);
+        let sent: Vec<_> = server.requests().iter().filter(|r| r.method == "POST").map(|r| String::from_utf8(r.form_field("tg").unwrap()).unwrap()).collect();
+        assert_eq!(sent, ["5004002"]);
     }
 
     #[test]

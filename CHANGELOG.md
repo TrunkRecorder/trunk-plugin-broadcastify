@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+- **TETRA private calls are no longer uploaded.** They went out with the called radio's ID as the talkgroup, and
+  Broadcastify can't tell: TETRA's talkgroups and radio IDs are the same size. They are skipped now, as
+  **unit-to-unit**. Needs the Trunk Recorder Pro release whose calls say `unit_to_unit`; with an earlier one, turn off
+  **Unit-to-unit calls** for the system.
+
 ## [0.4.0]
 
 - **One server for each copy of the plugin.** A system can no longer set its own **Upload server**: a system
