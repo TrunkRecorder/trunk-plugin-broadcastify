@@ -82,10 +82,12 @@ does) the times sent to Broadcastify are those of the call's audio played back
 to back, ending when the call was saved. The files on disk keep the real
 times.
 
-If Broadcastify can't be reached, the plugin tries the call again after 10
-seconds, 1 minute, 5 minutes and 15 minutes, and shows how many calls are
-waiting. Calls still waiting when recording stops are kept, and sent when it
-starts again. A call Broadcastify answers `SKIPPED` is marked declined; one it
+If Broadcastify can't be reached, the plugin tries the call again after 3, 5,
+10, 30 and 60 seconds, and shows how many calls are waiting (another upload
+server is tried after 5 and 15 minutes more). Calls still waiting when recording
+stops are kept, and tried when it starts again. Broadcastify refuses a call more
+than 15 seconds after its end, so those over 3 minutes old aren't sent: they're
+marked failed. A call Broadcastify answers `SKIPPED` is marked declined; one it
 answers `REJECTED` is marked failed and not tried again.
 
 **All declined as already received?** Another node uploads the same system or

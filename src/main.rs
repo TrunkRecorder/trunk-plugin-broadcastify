@@ -210,7 +210,13 @@ impl Plugin for Broadcastify {
             notices.add(&host, *id, what);
         }
         let targets = Arc::new(targets);
-        let opts = QueueOptions { threads: UPLOAD_THREADS, noun: "upload", endpoint: Some("Broadcastify Calls".into()), ..QueueOptions::saved_in(&data_dir) };
+        let opts = QueueOptions {
+            retry_after: upload::retry_after(&server),
+            threads: UPLOAD_THREADS,
+            noun: "upload",
+            endpoint: Some("Broadcastify Calls".into()),
+            ..QueueOptions::saved_in(&data_dir)
+        };
         let names = Arc::new(names);
         // A call's system: by its id, else (a call from before ids) its short name.
         let of = move |call: &ConcludedCall| names.get(&call.call.system_id).cloned().unwrap_or_else(|| call.call.short_name.clone());
