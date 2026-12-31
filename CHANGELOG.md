@@ -12,6 +12,10 @@
   5 and 15 minutes more.
 - **A call that is sure to be refused as too late isn't sent**: one more than 3 minutes old (saved when recording
   stopped, or held by a delay rule) fails at once, and says why. Only for Broadcastify's own server.
+- **Private calls are no longer uploaded**, on any type of system. They went out with the called radio's ID as the
+  talkgroup. Broadcastify turns away only those above 65535, so NXDN's all looked like a talkgroup's, as did DMR's and
+  P25's to a lower ID, and it can't tell TETRA's, whose talkgroups and radio IDs are the same size. They are skipped now,
+  as **unit-to-unit**. Needs the Trunk Recorder Pro release whose calls say `unit_to_unit`.
 - Built with trunk-recorder-plugin 0.28.0. It works with the same Trunk Recorder Pro releases as 0.4.0.
 
 ## [0.4.0]
