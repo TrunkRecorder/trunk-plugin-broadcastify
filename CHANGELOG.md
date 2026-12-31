@@ -2,9 +2,10 @@
 
 ## [Unreleased]
 
-- **TETRA private calls are no longer uploaded.** They went out with the called radio's ID as the talkgroup, and
-  Broadcastify can't tell: TETRA's talkgroups and radio IDs are the same size. They are skipped now, as
-  **unit-to-unit**. Needs the Trunk Recorder Pro release whose calls say `unit_to_unit`.
+- **Private calls are no longer uploaded**, on any type of system. They went out with the called radio's ID as the
+  talkgroup. Broadcastify turns away only those above 65535, so NXDN's all looked like a talkgroup's, as did DMR's and
+  P25's to a lower ID, and it can't tell TETRA's, whose talkgroups and radio IDs are the same size. They are skipped now,
+  as **unit-to-unit**. Needs the Trunk Recorder Pro release whose calls say `unit_to_unit`.
 
 ## [0.4.0]
 

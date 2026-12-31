@@ -231,7 +231,7 @@ impl Plugin for Broadcastify {
                 if call.call.encrypted {
                     return Attempt::Skip("encrypted".into());
                 }
-                if tetra_private(&call.call) {
+                if private(&call.call) {
                     return Attempt::Skip(upload::UNIT_TO_UNIT.into());
                 }
                 // Kept with none by "Keep calls with no audio": nothing to play.
@@ -301,11 +301,11 @@ impl Plugin for Broadcastify {
     }
 }
 
-/// A TETRA private call: its `talkgroup` is the radio called. Broadcastify takes none, and can't tell
-/// (as it does P25's, by an ID above 65535): TETRA's talkgroups and radio IDs are both 24 bits.
+/// A private call (or a radio's telephone call): its `talkgroup` is a radio. Broadcastify takes none, but knows
+/// one only by an ID above 65535, which NXDN's never are, DMR's and P25's needn't be, and TETRA's talkgroups can be too.
 /// `unit_to_unit` is newer than this SDK's `CallRecord`, so it's among the fields it doesn't know.
-fn tetra_private(call: &CallRecord) -> bool {
-    call.system_type == "tetra" && call.extra.get("unit_to_unit").and_then(|v| v.as_bool()).unwrap_or(false)
+fn private(call: &CallRecord) -> bool {
+    call.extra.get("unit_to_unit").and_then(|v| v.as_bool()).unwrap_or(false)
 }
 
 /// Where the copy's health reports go: none when they're off, or its upload server has no
@@ -398,9 +398,9 @@ mod tests {
     }
 
     /// Read from the recorder's JSON, so that an SDK whose `CallRecord` has `unit_to_unit` itself
-    /// fails this until [`tetra_private`] reads it there.
+    /// fails this until [`private`] reads it there.
     #[test]
-    fn a_tetra_private_call_isnt_sent() {
+    fn a_private_call_isnt_sent() {
         let (dir, server) = (testing::temp_dir("bcfy"), broadcastify());
         let call = |tg: u32, kind: &str, private: bool| {
             let mut c = testing::call(&dir, "sys1", tg);
@@ -415,14 +415,20 @@ mod tests {
         let out = testing::run::<Broadcastify>([
             hello(&dir, server.url(), json!({ "apiKey": "good", "systemId": 42 })),
             call(5_004_001, "tetra", true),
-            // A group's, with as big a number.
+            // Its radio's ID as small as a talkgroup's.
+            call(1201, "nxdn", true),
+            // Groups', with the same sort of numbers.
             call(5_004_002, "tetra", false),
+            call(1202, "nxdn", false),
         ]);
         let mut told: Vec<_> = out.results().into_iter().map(|r| (r.1, r.2)).collect();
         told.sort_by_key(|r| r.1.clone());
-        assert_eq!(told, [(Outcome::Ok, String::new()), (Outcome::Skipped, "unit-to-unit".into())]);
-        let sent: Vec<_> = server.requests().iter().filter(|r| r.method == "POST").map(|r| String::from_utf8(r.form_field("tg").unwrap()).unwrap()).collect();
-        assert_eq!(sent, ["5004002"]);
+        let (ok, skipped) = ((Outcome::Ok, String::new()), (Outcome::Skipped, "unit-to-unit".to_string()));
+        assert_eq!(told, [ok.clone(), ok, skipped.clone(), skipped]);
+        let mut sent: Vec<_> =
+            server.requests().iter().filter(|r| r.method == "POST").map(|r| String::from_utf8(r.form_field("tg").unwrap()).unwrap()).collect();
+        sent.sort();
+        assert_eq!(sent, ["1202", "5004002"]);
     }
 
     #[test]

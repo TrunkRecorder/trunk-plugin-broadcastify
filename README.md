@@ -72,7 +72,7 @@ apply (the log says so); choose the menu once to see them on the card.
 For each recorded call of a system with an API key, it sends Broadcastify the
 call's details (its call JSON: talkgroup, frequency, times, the radios heard)
 and then its M4A audio. Encrypted calls are never sent, nor are
-TETRA private calls (radio to radio). The details also go
+private calls (radio to radio, or a radio's telephone call). The details also go
 as separate fields (`tg`, `freq`, `ts`, `src`), so a node Broadcastify set up
 for another recorder, such as one shared with SDRTrunk or Trunking Recorder,
 takes the calls too.
