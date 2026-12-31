@@ -13,6 +13,8 @@ use trunk_recorder_plugin::{Attempt, ConcludedCall, Host, Multipart};
 pub struct Uploader {
     agent: ureq::Agent,
     server: String,
+    /// How long after its end a call's details are still worth sending ([`takes_for`]).
+    takes_for: Option<Duration>,
     /// For what a call's reason leaves out (Broadcastify's whole answer).
     log: Host,
     /// Presigned audio URLs from details POSTs whose audio push hasn't landed
@@ -33,7 +35,7 @@ pub struct Upload<'a> {
 
 /// A stalled connection must not eat the skew window: Broadcastify refuses a
 /// call whose end is more than 15 s from its clock when the details POST lands,
-/// and the queue's next try is 10 s later, so a connect that drags on past a
+/// and the queue tries again only after that, so a connect that drags on past a
 /// few seconds loses the call. Short enough that a dead server fails fast,
 /// long enough for a slow-but-live TLS handshake.
 const CONNECT: Duration = Duration::from_secs(5);
@@ -58,6 +60,32 @@ const DETAILS: Duration = Duration::from_secs(7);
 /// should be). A little under 180 s, to clear before the URL expires.
 const PRESIGNED_GOOD: Duration = Duration::from_secs(150);
 
+/// The most a call's details can be behind its end and still be taken by Broadcastify, whatever the
+/// node. It allows 15 s either way of its own clock, and 90 s to a node set up for conventional
+/// channel uploads; a computer whose clock is ahead by as much gets twice that. Under it, whether a
+/// call is too late is Broadcastify's to say.
+const TAKEN_FOR: Duration = Duration::from_secs(180);
+
+/// How long after its end `server` can still take a call (None: as long as it likes). Only
+/// Broadcastify's own is known to refuse late calls.
+fn takes_for(server: &str) -> Option<Duration> {
+    (server == crate::DEFAULT_SERVER).then_some(TAKEN_FOR)
+}
+
+/// Whether a call that ended `age` ago is sure to be refused (an age that isn't known: it isn't).
+fn too_late(takes_for: Option<Duration>, age: Option<Duration>) -> bool {
+    matches!((takes_for, age), (Some(most), Some(age)) if age > most)
+}
+
+/// The waits before each retry. The first is short, so that a call that failed fast is sent again
+/// inside the 15 s window, and all of them fit in a presigned URL's life ([`PRESIGNED_GOOD`]), so
+/// that a failed audio push gets every try. Another server may take calls later than Broadcastify
+/// does: there they go on, through a longer outage.
+pub fn retry_after(server: &str) -> Vec<Duration> {
+    let more: &[u64] = if takes_for(server).is_some() { &[] } else { &[300, 900] };
+    [3, 5, 10, 30, 60].iter().chain(more).copied().map(Duration::from_secs).collect()
+}
+
 /// How the plugin talks to Broadcastify (uploads and health reports): every answer read, not an error.
 pub fn agent(timeout: Duration, skip_certificate_check: bool) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().disable_verification(skip_certificate_check).build();
@@ -75,7 +103,13 @@ impl Uploader {
     pub fn new(server: &str, skip_certificate_check: bool, log: Host) -> Uploader {
         // The agent's global timeout is the audio PUT's budget; the details
         // POST overrides it with the shorter [`DETAILS`] (see `upload`).
-        Uploader { agent: agent(Duration::from_secs(60), skip_certificate_check), server: server.to_string(), log, pending: Mutex::new(HashMap::new()) }
+        Uploader {
+            agent: agent(Duration::from_secs(60), skip_certificate_check),
+            server: server.to_string(),
+            takes_for: takes_for(server),
+            log,
+            pending: Mutex::new(HashMap::new()),
+        }
     }
 
     /// Sends the call; Err: Broadcastify turned down the node's settings.
@@ -94,6 +128,10 @@ impl Uploader {
         }
         let concluded = std::fs::metadata(&u.call.files.json).and_then(|m| m.modified()).ok();
         let concluded_ms = concluded.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
+        // (Its audio's URL, if it had one, was tried above: that has a window of its own.)
+        if too_late(self.takes_for, concluded.and_then(|t| t.elapsed().ok())) {
+            return Ok(Attempt::Fail(LATE.into()));
+        }
         let (meta, length_ms) = metadata(u.call, concluded_ms);
         let mut form = Multipart::new()
             .file("metadata", "call_meta.json", "application/json", meta.to_string().as_bytes())
@@ -109,8 +147,8 @@ impl Uploader {
         let (body, content_type) = form.finish();
         // Skew is judged on when this POST lands, so it gets the short DETAILS
         // budget; and on a transport failure (no answer at all) it's tried once
-        // more at once, while the call is still young — the queue's next try is
-        // 10 s later, past the 15 s skew window.
+        // more at once, while the call is still young: after two that timed out,
+        // the queue's next try is past the 15 s skew window.
         let post = || self.agent.post(&self.server).config().timeout_global(Some(DETAILS)).build().header("Content-Type", &content_type).send(&body);
         let mut resp = match post().or_else(|_| post()) {
             Ok(r) => r,
@@ -261,6 +299,9 @@ pub const UNIT_TO_UNIT: &str = "unit-to-unit";
 /// `REJECTED-CALL-SKEW-TOO-LONG-<s>-See:…`: the call reached it too long after it was heard
 /// (this computer's clock is off, or delay rules held it). Its seconds differ call by call.
 pub const SKEW: &str = "Broadcastify: too long after the call (REJECTED-CALL-SKEW): check this computer's clock and delay rules";
+
+/// A call not sent, being sure of that answer ([`TAKEN_FOR`]).
+pub const LATE: &str = "too long after the call for Broadcastify: held by a delay rule, or waiting while recording was stopped or Broadcastify was down";
 
 /// What the answer to the details means: where to send the audio, or what became of the call.
 fn answer(status: u16, retry_after: Option<&str>, text: &str) -> Result<String, Attempt> {
@@ -469,6 +510,48 @@ mod tests {
         assert_eq!(v["stop_time"], 1_700_000_010);
         assert_eq!(v["start_time_ms"], 1_700_000_006_430i64);
         assert_eq!(v["start_time"], 1_700_000_006);
+    }
+
+    /// A fast failure is retried inside the skew window, and every retry inside a presigned URL's life;
+    /// a server of someone else's is tried through a longer outage too.
+    #[test]
+    fn retries_fit_broadcastifys_windows() {
+        let ours = retry_after(crate::DEFAULT_SERVER);
+        assert!(ours[0] + ours[1] < Duration::from_secs(15));
+        assert!(ours.iter().sum::<Duration>() < PRESIGNED_GOOD);
+        let other = retry_after("https://calls.example/call-upload");
+        assert!(other.starts_with(&ours) && other.iter().sum::<Duration>() > Duration::from_secs(1200));
+    }
+
+    #[test]
+    fn too_late_only_for_broadcastify_and_only_when_sure() {
+        let s = |n| Some(Duration::from_secs(n));
+        let ours = takes_for(crate::DEFAULT_SERVER);
+        assert!(too_late(ours, s(181)) && !too_late(ours, s(179)));
+        assert!(!too_late(ours, None), "its end isn't known: Broadcastify says");
+        assert!(!too_late(takes_for("https://calls.example/call-upload"), s(86_400)));
+    }
+
+    /// A call sure to be refused fails without a request; one whose details were taken still gets its audio sent.
+    #[test]
+    fn a_late_call_is_not_sent_but_its_audio_is() {
+        use trunk_recorder_plugin::testing;
+        let dir = testing::temp_dir("bcfy-late");
+        let server = testing::MockServer::start(|_| (200, String::new()));
+        let (host, _captured) = testing::capture();
+        // (A mock server's address isn't Broadcastify's: its window is given.)
+        let mut up = Uploader::new(&format!("{}/call-upload", server.url()), false, host);
+        up.takes_for = Some(TAKEN_FOR);
+        let call = testing::call(&dir, "sys1", 101);
+        let ended = std::time::SystemTime::now() - Duration::from_secs(600);
+        std::fs::File::options().write(true).open(&call.files.json).unwrap().set_modified(ended).unwrap();
+        let m4a = call.files.m4a.clone().unwrap();
+        let u = Upload { system_id: 42, api_key: "good", alias: None, call: &call, audio: &m4a };
+        assert!(matches!(up.upload(&u).unwrap(), Attempt::Fail(m) if m == LATE));
+        assert!(server.requests().is_empty());
+        up.remember(&(call.path.clone(), 42), &format!("{}/audio/abc.m4a", server.url()));
+        assert!(matches!(up.upload(&u).unwrap(), Attempt::Done { .. }));
+        assert_eq!(server.requests().iter().map(|r| r.method.as_str()).collect::<Vec<_>>(), ["PUT"]);
     }
 
     /// When only the audio push fails, the retry re-sends the audio to the
