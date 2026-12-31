@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.1]
+
+- **Stopping during a long upload no longer loses the calls waiting behind it.** They are saved, with the one being
+  sent, and tried at the next start, where Broadcastify's own server still takes only recent ones (below). A call can be
+  sent twice if the plugin ends just as the server takes it.
+- A server that asks for a very long wait (`Retry-After`) no longer crashes the plugin: a day is the most it takes.
+- **Failed uploads are tried again sooner**: after 3, 5, 10, 30 and 60 seconds, not 10 seconds, 1, 5 and 15 minutes.
+  Broadcastify refuses a call whose details reach it more than 15 s after its end, so the later tries couldn't
+  succeed, and the link it gives for the audio lasts about 3 minutes. Another upload server is still tried again after
+  5 and 15 minutes more.
+- **A call that is sure to be refused as too late isn't sent**: one more than 3 minutes old (saved when recording
+  stopped, or held by a delay rule) fails at once, and says why. Only for Broadcastify's own server.
+- Built with trunk-recorder-plugin 0.28.0. It works with the same Trunk Recorder Pro releases as 0.4.0.
+
 ## [0.4.0]
 
 - **One server for each copy of the plugin.** A system can no longer set its own **Upload server**: a system
