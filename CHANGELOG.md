@@ -3,7 +3,8 @@
 ## [0.4.1]
 
 - **Stopping during a long upload no longer loses the calls waiting behind it.** They are saved, with the one being
-  sent, and go out at the next start. A call can be sent twice if the plugin ends just as the server takes it.
+  sent, and tried at the next start, where Broadcastify's own server still takes only recent ones (below). A call can be
+  sent twice if the plugin ends just as the server takes it.
 - A server that asks for a very long wait (`Retry-After`) no longer crashes the plugin: a day is the most it takes.
 - **Failed uploads are tried again sooner**: after 3, 5, 10, 30 and 60 seconds, not 10 seconds, 1, 5 and 15 minutes.
   Broadcastify refuses a call whose details reach it more than 15 s after its end, so the later tries couldn't
